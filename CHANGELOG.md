@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.1
+
+- Fixed a false positive where a payload whose break-out quote was backslash-escaped in the
+  response (for example `\';alert()//` in a JavaScript string) was still reported as high,
+  because the raw-reflection check used a plain substring match. High confidence now
+  requires the payload to appear unescaped, and character-survival analysis ignores
+  backslash-escaped characters.
+
 ## 0.3.0
 
 - Injection points extended to JSON request-body string leaves, URL path segments and

@@ -14,7 +14,7 @@ import (
 	"github.com/fecailabs/spark/internal/scan"
 )
 
-const version = "0.3.0"
+const version = "0.3.1"
 
 func main() {
 	config, err := cli.Parse(os.Args[1:])

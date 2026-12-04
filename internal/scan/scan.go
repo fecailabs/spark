@@ -169,7 +169,7 @@ func verify(client *httpx.Client, options Options, item job, context, survived s
 		if attemptErr != nil {
 			continue
 		}
-		if detect.RawReflected(attempt.Body, candidate) {
+		if detect.RawReflectedUnescaped(attempt.Body, candidate) {
 			confidence := "high"
 			if detect.Inert(attempt.Body, candidate) {
 				confidence = "medium"

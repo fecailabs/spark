@@ -112,7 +112,7 @@ func Survivors(body, marker string) string {
 	middle := rest[:second]
 	var survived strings.Builder
 	for _, char := range []string{"<", ">", "'", "\"", "=", "`", "/"} {
-		if strings.Contains(middle, char) {
+		if containsUnescaped(middle, char) {
 			survived.WriteString(char)
 		}
 	}
@@ -121,6 +121,36 @@ func Survivors(body, marker string) string {
 
 func RawReflected(body, payload string) bool {
 	return strings.Contains(body, payload)
+}
+
+func RawReflectedUnescaped(body, payload string) bool {
+	offset := 0
+	for {
+		index := strings.Index(body[offset:], payload)
+		if index < 0 {
+			return false
+		}
+		position := offset + index
+		if position == 0 || body[position-1] != '\\' {
+			return true
+		}
+		offset = position + 1
+	}
+}
+
+func containsUnescaped(text, char string) bool {
+	offset := 0
+	for {
+		index := strings.Index(text[offset:], char)
+		if index < 0 {
+			return false
+		}
+		position := offset + index
+		if position == 0 || text[position-1] != '\\' {
+			return true
+		}
+		offset = position + 1
+	}
 }
 
 func Inert(body, payload string) bool {
