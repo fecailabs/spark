@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0
+
+- Injection points extended to JSON request-body string leaves, URL path segments and
+  reflectable request headers (Referer, User-Agent, X-Forwarded-For/Host).
+- Added programmatically generated payload mutations (case variation, slash separators and
+  a diverse set of event handlers) to get past simple reflective filters and WAFs.
+
 ## 0.2.0
 
 - Content-Type aware analysis: HTML, JavaScript and JSON responses are handled

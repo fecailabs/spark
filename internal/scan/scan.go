@@ -1,9 +1,11 @@
 package scan
 
 import (
+	"encoding/json"
 	"errors"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -14,6 +16,8 @@ import (
 )
 
 var errNoParam = errors.New("parameter not present")
+
+var headerPoints = []string{"Referer", "User-Agent", "X-Forwarded-For", "X-Forwarded-Host", "X-Api-Version"}
 
 type Finding struct {
 	URL        string `json:"url"`
@@ -51,10 +55,29 @@ func Run(client *httpx.Client, targets []string, options Options) []Finding {
 			}
 		}
 		if options.Body != "" {
-			for _, param := range bodyParams(options.Body) {
-				if allowed(options.Only, param) {
-					jobs = append(jobs, job{target, param, "body"})
+			trimmed := strings.TrimSpace(options.Body)
+			if strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
+				for _, pointer := range jsonLeaves(options.Body) {
+					if allowed(options.Only, pointer) {
+						jobs = append(jobs, job{target, pointer, "json"})
+					}
 				}
+			} else {
+				for _, param := range bodyParams(options.Body) {
+					if allowed(options.Only, param) {
+						jobs = append(jobs, job{target, param, "body"})
+					}
+				}
+			}
+		}
+		for _, name := range headerPoints {
+			if allowed(options.Only, name) {
+				jobs = append(jobs, job{target, name, "reqheader"})
+			}
+		}
+		for _, segment := range pathSegments(target) {
+			if allowed(options.Only, segment) {
+				jobs = append(jobs, job{target, segment, "path"})
 			}
 		}
 	}
@@ -139,6 +162,8 @@ func verify(client *httpx.Client, options Options, item job, context, survived s
 		verifiers = append(verifiers, "\"><script src=//"+options.Blind+"></script>")
 	}
 
+	verifiers = append(verifiers, payload.Mutations(payload.Marker())...)
+
 	for _, candidate := range verifiers {
 		attempt, attemptErr := send(client, options, item, candidate)
 		if attemptErr != nil {
@@ -222,18 +247,157 @@ func containsRune(s string, r rune) bool {
 }
 
 func send(client *httpx.Client, options Options, item job, value string) (*httpx.Response, error) {
-	if item.where == "body" {
+	switch item.where {
+	case "body":
 		body, ok := injectBody(options.Body, item.param, value)
 		if !ok {
 			return nil, errNoParam
 		}
 		return client.Send("POST", item.target, body)
+	case "json":
+		body, ok := setJSON(options.Body, item.param, value)
+		if !ok {
+			return nil, errNoParam
+		}
+		return client.SendWith("POST", item.target, body, "application/json", nil)
+	case "reqheader":
+		return client.SendWith(options.Method, item.target, options.Body, "", map[string]string{item.param: value})
+	case "path":
+		target, ok := injectPath(item.target, item.param, value)
+		if !ok {
+			return nil, errNoParam
+		}
+		return client.Send(options.Method, target, options.Body)
+	default:
+		target, ok := injectQuery(item.target, item.param, value)
+		if !ok {
+			return nil, errNoParam
+		}
+		return client.Send(options.Method, target, options.Body)
 	}
-	target, ok := injectQuery(item.target, item.param, value)
-	if !ok {
-		return nil, errNoParam
+}
+
+func pathSegments(raw string) []string {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return nil
 	}
-	return client.Send(options.Method, target, options.Body)
+	var out []string
+	for index, segment := range strings.Split(parsed.EscapedPath(), "/") {
+		if segment != "" {
+			out = append(out, strconv.Itoa(index))
+		}
+	}
+	return out
+}
+
+func injectPath(raw, index, value string) (string, bool) {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return "", false
+	}
+	target, convErr := strconv.Atoi(index)
+	if convErr != nil {
+		return "", false
+	}
+	segments := strings.Split(parsed.EscapedPath(), "/")
+	if target < 0 || target >= len(segments) {
+		return "", false
+	}
+	segments[target] = url.PathEscape(value)
+	parsed.RawPath = strings.Join(segments, "/")
+	parsed.Path = decodePath(parsed.RawPath)
+	return parsed.String(), true
+}
+
+func decodePath(escaped string) string {
+	if decoded, err := url.PathUnescape(escaped); err == nil {
+		return decoded
+	}
+	return escaped
+}
+
+func setJSON(body, pointer, value string) (string, bool) {
+	var root interface{}
+	if err := json.Unmarshal([]byte(body), &root); err != nil {
+		return "", false
+	}
+	segments := strings.Split(strings.TrimPrefix(pointer, "/"), "/")
+	if !assign(root, segments, value) {
+		return "", false
+	}
+	encoded, err := json.Marshal(root)
+	if err != nil {
+		return "", false
+	}
+	return string(encoded), true
+}
+
+func assign(node interface{}, segments []string, value string) bool {
+	if len(segments) == 0 {
+		return false
+	}
+	key := pointerUnescape(segments[0])
+	switch container := node.(type) {
+	case map[string]interface{}:
+		if len(segments) == 1 {
+			container[key] = value
+			return true
+		}
+		return assign(container[key], segments[1:], value)
+	case []interface{}:
+		position, err := strconv.Atoi(key)
+		if err != nil || position < 0 || position >= len(container) {
+			return false
+		}
+		if len(segments) == 1 {
+			container[position] = value
+			return true
+		}
+		return assign(container[position], segments[1:], value)
+	default:
+		return false
+	}
+}
+
+func jsonLeaves(body string) []string {
+	var root interface{}
+	if err := json.Unmarshal([]byte(body), &root); err != nil {
+		return nil
+	}
+	var out []string
+	walkJSON(root, "", &out)
+	return out
+}
+
+func walkJSON(node interface{}, path string, out *[]string) {
+	switch value := node.(type) {
+	case map[string]interface{}:
+		keys := make([]string, 0, len(value))
+		for key := range value {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			walkJSON(value[key], path+"/"+pointerEscape(key), out)
+		}
+	case []interface{}:
+		for index := range value {
+			walkJSON(value[index], path+"/"+strconv.Itoa(index), out)
+		}
+	case string:
+		*out = append(*out, path)
+	}
+}
+
+func pointerEscape(key string) string {
+	key = strings.ReplaceAll(key, "~", "~0")
+	return strings.ReplaceAll(key, "/", "~1")
+}
+
+func pointerUnescape(key string) string {
+	key = strings.ReplaceAll(key, "~1", "/")
+	return strings.ReplaceAll(key, "~0", "~")
 }
 
 func queryParams(target string) []string {
