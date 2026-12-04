@@ -49,6 +49,31 @@ func contains(s, sub string) bool {
 	return false
 }
 
+func TestContextsMultiple(t *testing.T) {
+	body := "<div>spk0</div><input value=\"spk0\"><script>var x=spk0</script>"
+	got := Contexts(body, "spk0")
+	want := map[string]bool{"html": true, "attr-double": true, "script": true}
+	if len(got) != len(want) {
+		t.Fatalf("want %d contexts, got %v", len(want), got)
+	}
+	for _, context := range got {
+		if !want[context] {
+			t.Fatalf("unexpected context %s in %v", context, got)
+		}
+	}
+}
+
+func TestInert(t *testing.T) {
+	inert := "<textarea><svg onload=alert(1)>"
+	if !Inert(inert, "<svg onload=alert(1)>") {
+		t.Fatal("expected inert inside textarea")
+	}
+	live := "<div><svg onload=alert(1)>"
+	if Inert(live, "<svg onload=alert(1)>") {
+		t.Fatal("did not expect inert inside div")
+	}
+}
+
 func TestReflected(t *testing.T) {
 	if !Reflected("abcspk0def", "spk0") {
 		t.Fatal("expected reflected")

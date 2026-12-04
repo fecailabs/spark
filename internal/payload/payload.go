@@ -33,6 +33,8 @@ func Verifiers(context, mark string) []string {
 		return []string{"</script><svg onload=alert(" + mark + ")>", "';alert(" + mark + ")//", "\";alert(" + mark + ")//"}
 	case "url":
 		return []string{"javascript:alert(" + mark + ")"}
+	case "json":
+		return []string{"</script><svg onload=alert(" + mark + ")>", "<svg onload=alert(" + mark + ")>"}
 	case "comment":
 		return []string{"--><svg onload=alert(" + mark + ")>"}
 	default:

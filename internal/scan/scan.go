@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/url"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -76,9 +77,10 @@ func Run(client *httpx.Client, targets []string, options Options) []Finding {
 			if options.Delay > 0 {
 				time.Sleep(options.Delay)
 			}
-			if finding, ok := test(client, options, item); ok {
+			found := test(client, options, item)
+			if len(found) > 0 {
 				mutex.Lock()
-				findings = append(findings, finding)
+				findings = append(findings, found...)
 				mutex.Unlock()
 			}
 		}(current)
@@ -89,29 +91,50 @@ func Run(client *httpx.Client, targets []string, options Options) []Finding {
 		if findings[a].URL != findings[b].URL {
 			return findings[a].URL < findings[b].URL
 		}
-		return findings[a].Param < findings[b].Param
+		if findings[a].Param != findings[b].Param {
+			return findings[a].Param < findings[b].Param
+		}
+		return findings[a].Context < findings[b].Context
 	})
 	return findings
 }
 
-func test(client *httpx.Client, options Options, item job) (Finding, bool) {
+func test(client *httpx.Client, options Options, item job) []Finding {
 	marker := payload.Marker()
 	response, err := send(client, options, item, marker)
-	if err != nil || !detect.Reflected(response.Body, marker) {
-		return Finding{}, false
+	if err != nil {
+		return nil
 	}
-	context := detect.Context(response.Body, marker)
 
-	probeResponse, err := send(client, options, item, payload.Probe(marker))
+	var results []Finding
+	results = append(results, headerReflections(response.Header, marker, item, options.Method)...)
+
+	if !detect.Reflected(response.Body, marker) {
+		return results
+	}
+
+	contexts := gate(detect.Contexts(response.Body, marker), response.Header.Get("Content-Type"))
+	if len(contexts) == 0 {
+		return results
+	}
+
+	probeResponse, probeErr := send(client, options, item, payload.Probe(marker))
 	survived := ""
-	if err == nil {
+	if probeErr == nil {
 		survived = detect.Survivors(probeResponse.Body, marker)
 	}
 
-	verifiers := options.Custom
-	if len(verifiers) == 0 {
-		verifiers = payload.Verifiers(context, payload.Marker())
+	for _, context := range contexts {
+		if finding, ok := verify(client, options, item, context, survived); ok {
+			results = append(results, finding)
+		}
 	}
+	return results
+}
+
+func verify(client *httpx.Client, options Options, item job, context, survived string) (Finding, bool) {
+	verifiers := payload.Verifiers(context, payload.Marker())
+	verifiers = append(verifiers, options.Custom...)
 	if options.Blind != "" {
 		verifiers = append(verifiers, "\"><script src=//"+options.Blind+"></script>")
 	}
@@ -122,9 +145,13 @@ func test(client *httpx.Client, options Options, item job) (Finding, bool) {
 			continue
 		}
 		if detect.RawReflected(attempt.Body, candidate) {
+			confidence := "high"
+			if detect.Inert(attempt.Body, candidate) {
+				confidence = "medium"
+			}
 			return Finding{
 				URL: item.target, Method: options.Method, Param: item.param, Where: item.where,
-				Context: context, Payload: candidate, Survived: survived, Confidence: "high",
+				Context: context, Payload: candidate, Survived: survived, Confidence: confidence,
 			}, true
 		}
 	}
@@ -139,9 +166,38 @@ func test(client *httpx.Client, options Options, item job) (Finding, bool) {
 	return Finding{}, false
 }
 
+func gate(contexts []string, contentType string) []string {
+	lower := strings.ToLower(contentType)
+	switch {
+	case lower == "" || strings.Contains(lower, "html"):
+		return contexts
+	case strings.Contains(lower, "javascript"):
+		return []string{"script"}
+	case strings.Contains(lower, "json"):
+		return []string{"json"}
+	default:
+		return nil
+	}
+}
+
+func headerReflections(header map[string][]string, marker string, item job, method string) []Finding {
+	var out []Finding
+	for _, name := range []string{"Location", "Set-Cookie", "Refresh", "Link"} {
+		for _, value := range header[name] {
+			if strings.Contains(value, marker) {
+				out = append(out, Finding{
+					URL: item.target, Method: method, Param: item.param, Where: "header",
+					Context: "header:" + name, Payload: marker, Confidence: "low",
+				})
+			}
+		}
+	}
+	return out
+}
+
 func breaksOut(context, survived string) bool {
 	switch context {
-	case "html", "comment":
+	case "html", "comment", "json":
 		return containsRune(survived, '<') && containsRune(survived, '>')
 	case "attr-double":
 		return containsRune(survived, '"')

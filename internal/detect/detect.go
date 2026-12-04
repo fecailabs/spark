@@ -11,11 +11,41 @@ func Context(body, marker string) string {
 	if index < 0 {
 		return "unknown"
 	}
+	return classify(before(body, index))
+}
+
+func Contexts(body, marker string) []string {
+	var out []string
+	seen := map[string]bool{}
+	offset := 0
+	for {
+		index := strings.Index(body[offset:], marker)
+		if index < 0 {
+			break
+		}
+		absolute := offset + index
+		context := classify(before(body, absolute))
+		if !seen[context] {
+			seen[context] = true
+			out = append(out, context)
+		}
+		offset = absolute + len(marker)
+	}
+	if len(out) == 0 {
+		return []string{"unknown"}
+	}
+	return out
+}
+
+func before(body string, index int) string {
 	start := index - 400
 	if start < 0 {
 		start = 0
 	}
-	before := body[start:index]
+	return body[start:index]
+}
+
+func classify(before string) string {
 	lower := strings.ToLower(before)
 
 	if openComment := strings.LastIndex(before, "<!--"); openComment >= 0 {
@@ -91,4 +121,21 @@ func Survivors(body, marker string) string {
 
 func RawReflected(body, payload string) bool {
 	return strings.Contains(body, payload)
+}
+
+func Inert(body, payload string) bool {
+	index := strings.Index(body, payload)
+	if index < 0 {
+		return false
+	}
+	preceding := strings.ToLower(before(body, index))
+	for _, element := range []string{"textarea", "title", "noscript", "xmp"} {
+		open := strings.LastIndex(preceding, "<"+element)
+		if open >= 0 && !strings.Contains(preceding[open:], "</"+element) {
+			if !strings.Contains(strings.ToLower(payload), "</"+element) {
+				return true
+			}
+		}
+	}
+	return false
 }
